@@ -20,6 +20,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false   # do not leave GITHUB_TOKEN in .git/config
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
@@ -38,6 +40,8 @@ jobs:
       image: ${{ steps.meta.outputs.image }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false   # do not leave GITHUB_TOKEN in .git/config
 
       - name: Configure AWS credentials (OIDC, no stored keys)
         if: github.event_name == 'push'
@@ -86,6 +90,8 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false   # do not leave GITHUB_TOKEN in .git/config
 
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
