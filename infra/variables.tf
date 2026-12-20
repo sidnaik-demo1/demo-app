@@ -19,6 +19,18 @@ variable "github_repo" {
   default = "demo-app"
 }
 
+# Numeric IDs used in GitHub's immutable OIDC subject
+# (gh api users/<owner> --jq .id, gh api repos/<owner>/<repo> --jq .id)
+variable "github_owner_id" {
+  type    = string
+  default = "371275012"
+}
+
+variable "github_repo_id" {
+  type    = string
+  default = "1503881201"
+}
+
 variable "cluster_name" {
   type    = string
   default = "demo-eks"
