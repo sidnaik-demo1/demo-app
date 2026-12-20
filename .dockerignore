@@ -1,0 +1,10 @@
+.git
+.github
+infra
+k8s
+tests
+**/__pycache__
+**/*.pyc
+.venv
+.pytest_cache
+*.md

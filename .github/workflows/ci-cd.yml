@@ -1,0 +1,113 @@
+name: ci-cd
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION }}        # repo variable, e.g. us-east-2
+  ECR_REPOSITORY: demo-app
+  EKS_CLUSTER: demo-eks
+  K8S_NAMESPACE: demo-app
+
+jobs:
+  # 1. Run the unit tests (every push and pull request)
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - run: pytest -q
+
+  # 2. Build the image. Pull requests: build only. Push to main: build and push to ECR.
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write                       # lets the job request an OIDC token for AWS
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC, no stored keys)
+        if: github.event_name == 'push'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Log in to Amazon ECR
+        if: github.event_name == 'push'
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Work out image name
+        id: meta
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          REGISTRY="${{ steps.ecr.outputs.registry }}"
+          if [ -n "$REGISTRY" ]; then
+            echo "image=${REGISTRY}/${ECR_REPOSITORY}:${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          else
+            echo "image=${ECR_REPOSITORY}:pr-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          fi
+          echo "version=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build (and push on main)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: ${{ github.event_name == 'push' }}
+          tags: ${{ steps.meta.outputs.image }}
+          build-args: APP_VERSION=${{ steps.meta.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # 3. Deploy the new image to EKS (push to main only; skipped if the cluster is down)
+  deploy:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Check the cluster exists
+        id: cluster
+        run: |
+          if aws eks describe-cluster --name "$EKS_CLUSTER" --region "$AWS_REGION" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Cluster $EKS_CLUSTER not found; image was pushed but deploy is skipped"
+          fi
+
+      - name: Deploy to EKS
+        if: steps.cluster.outputs.exists == 'true'
+        env:
+          IMAGE: ${{ needs.build.outputs.image }}
+        run: |
+          aws eks update-kubeconfig --name "$EKS_CLUSTER" --region "$AWS_REGION"
+          sed "s#IMAGE_PLACEHOLDER#${IMAGE}#" k8s/deployment.yaml | kubectl apply -n "$K8S_NAMESPACE" -f -
+          kubectl rollout status deployment/demo-app -n "$K8S_NAMESPACE" --timeout=180s
+          kubectl get pods -n "$K8S_NAMESPACE" -o wide
